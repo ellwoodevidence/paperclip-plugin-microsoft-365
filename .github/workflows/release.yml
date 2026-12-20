@@ -1,0 +1,60 @@
+# A `v<version>` tag builds the plugin and attaches the npm tarball, its checksums and the npm
+# integrity to a GitHub release, with a build provenance attestation. Never published to npm:
+# Ellwood stages the tarball through Artifact Keeper (see README.md).
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the provenance attestation
+      attestations: write # store it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the tag matches package.json
+        run: |
+          set -euo pipefail
+          VER="$(node -p 'require("./package.json").version')"
+          test "v${VER}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != package.json ${VER}"; exit 1; }
+      - name: Install, build and check (as ci)
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run build
+          npm run check
+          npm audit --audit-level=low
+      - name: Pack
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          npm pack --json --pack-destination release > release/pack.json
+          TGZ="$(node -p 'require("./release/pack.json")[0].filename')"
+          node -p 'require("./release/pack.json")[0].integrity' > release/integrity.txt
+          (cd release && sha256sum "${TGZ}" > SHA256SUMS && sha512sum "${TGZ}" > SHA512SUMS)
+          rm release/pack.json
+          ls -l release
+          cat release/SHA256SUMS release/integrity.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.tgz
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release/*.tgz release/SHA256SUMS release/SHA512SUMS release/integrity.txt \
+            --verify-tag --title "${GITHUB_REF_NAME}" \
+            --notes "npm tarball of @ellwoodevidence/paperclip-plugin-microsoft-365 (no runtime dependencies: the worker bundles the plugin SDK), not published to npm. integrity.txt is the npm lockfile integrity; build provenance attested (gh attestation verify <file> --repo ${GITHUB_REPOSITORY})."
