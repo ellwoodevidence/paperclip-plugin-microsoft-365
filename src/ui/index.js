@@ -8,7 +8,10 @@
 // - start the viewer's own sign-in on the per-person connection (start-authorization with
 //   subjectUserId = themselves), or revoke their own personal grant.
 // Company account: its first sign-in is an organization sign-in, which Paperclip's own connection
-// page does ("Sign in to …"), so administrators get a link there. Per person: that page's button
+// page does ("Sign in to …"), so administrators get a link there. That page has no way to sign in
+// again once set up, so administrators get "Sign in again as the service account" here: the same
+// organization sign-in (POST /tools/oauth/:id/start), which replaces the shared grant's credentials
+// only when Microsoft's sign-in completes. Per person: that page's button
 // is ALSO an organization sign-in (POST /tools/oauth/:id/start with no asCurrentUser), which would
 // share one person's account with everyone until the grant guard revokes it, so the per-person
 // setup is only this panel's "Connect my Microsoft 365 account".
@@ -22,6 +25,8 @@ const SLUG = (app) => `plugin-${hex(PLUGIN_KEY)}-${app}`;
 const COMPANY_SLUG = SLUG("microsoft-365-company");
 const PER_PERSON_SLUG = SLUG("microsoft-365-per-person");
 const PAGE_PATH = "/microsoft-365";
+// The account the company connection should be signed in as; Microsoft's sign-in is steered to it.
+const SERVICE_ACCOUNT = "assistant@ellwoodevidence.com";
 
 async function api(method, path, body) {
   const res = await fetch(`/api${path}`, {
@@ -121,25 +126,57 @@ function useLink(companyPrefix) {
 
 function companyStatus({ connection, grant }) {
   if (connection.firstSignInPending || connection.status === "draft")
-    return { label: "Not signed in yet", tone: "warn", setup: true };
+    return { label: "Not signed in yet", tone: "warn", setup: true, first: true };
   if (grant?.status === "active") return { label: `Signed in${since(grant)}`, tone: "ok", setup: false };
   if (grant) return { label: `Needs signing in again (${grant.status})`, tone: "warn", setup: true };
   return { label: "Not signed in", tone: "warn", setup: true };
 }
 
-function CompanyRow({ item, showName, link, agents, detailed }) {
+// Microsoft shows its account picker (prompt=select_account) with the service account filled in
+// (login_hint), so an administrator's own Microsoft session isn't silently reused.
+function toServiceAccount(url) {
+  const u = new URL(url);
+  if (u.hostname !== "login.microsoftonline.com") return url;
+  if (!u.searchParams.has("prompt")) u.searchParams.set("prompt", "select_account");
+  if (!u.searchParams.has("login_hint")) u.searchParams.set("login_hint", SERVICE_ACCOUNT);
+  return u.toString();
+}
+
+function CompanyRow({ item, showName, link, agents, detailed, busy, setBusy, setError }) {
   const status = companyStatus(item);
+  const { connection } = item;
+
+  const signInAgain = useCallback(async () => {
+    if (!window.confirm(`Sign in again as the service account (${SERVICE_ACCOUNT})? The current sign-in keeps working until Microsoft's sign-in completes.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // An organization sign-in (no asCurrentUser): it replaces the shared grant, not a personal one.
+      const res = await api("POST", `/tools/oauth/${encodeURIComponent(connection.id)}/start`, {});
+      const url = res.authorizationUrl ?? res.url;
+      if (!url) throw new Error("Paperclip did not return a sign-in link.");
+      // Same tab: after Microsoft's sign-in Paperclip returns to the connection's page.
+      window.location.assign(toServiceAccount(url));
+    } catch (err) {
+      setError(err.status === 403 ? `You can't sign the company account in (${err.message}). Ask an administrator.` : err.message);
+      setBusy(false);
+    }
+  }, [connection.id, setBusy, setError]);
+
   const top = h(
     "div",
     { style: ROW },
-    showName ? h("strong", null, item.connection.name) : null,
+    showName ? h("strong", null, connection.name) : null,
     h("span", { style: { color: TONE[status.tone] } }, status.label),
     item.canConfigure
       ? h(
           "a",
-          { ...link(`/apps/${encodeURIComponent(item.connection.id)}`), style: { ...BUTTON, textDecoration: "none", color: "inherit" } },
-          status.setup ? "Finish setup: sign in as the service account" : "Open the connection",
+          { ...link(`/apps/${encodeURIComponent(connection.id)}`), style: { ...BUTTON, textDecoration: "none", color: "inherit" } },
+          status.first ? "Finish setup: sign in as the service account" : "Open the connection",
         )
+      : null,
+    item.canConfigure && !status.first
+      ? h("button", { type: "button", style: BUTTON, disabled: busy, onClick: signInAgain }, "Sign in again as the service account")
       : null,
   );
   return detailed ? h("div", null, top, h(About, { item, agents, kind: "company" })) : top;
@@ -241,7 +278,7 @@ function About({ item, agents, kind }) {
   const row = (label, value, tone) =>
     value ? rows.push(h("div", { key: label }, h("strong", null, `${label}: `), h("span", { style: tone ? { color: TONE[tone] } : null }, value))) : null;
   if (kind === "company") {
-    row("What it is", "one shared Microsoft 365 sign-in. Every agent it's installed on reads SharePoint, OneDrive and mail as the account signed in here, which should be the Microsoft 365 service account; the requester's own permissions don't apply.");
+    row("What it is", "one shared Microsoft 365 sign-in. Every agent it's installed on reads SharePoint, OneDrive and mail, and sends Teams chat and channel messages to staff, as the account signed in here, which should be the Microsoft 365 service account; the requester's own permissions don't apply. Each Teams message waits for approval in Paperclip.");
     // Paperclip makes an active default grant with the connection, before anyone signs in, so
     // "signed in" follows companyStatus (firstSignInPending / draft), not the grant alone.
     const signedIn = !companyStatus(item).setup;
@@ -303,13 +340,23 @@ function MicrosoftPanel({ context, compact }) {
   const companyBody = state.company.length
     ? [
         ...state.company.map((item) =>
-          h(CompanyRow, { key: item.connection.id, item, link, showName: !compact || state.company.length > 1, agents: state.agents, detailed: !compact }),
+          h(CompanyRow, {
+            key: item.connection.id,
+            item,
+            link,
+            showName: !compact || state.company.length > 1,
+            agents: state.agents,
+            detailed: !compact,
+            busy,
+            setBusy,
+            setError,
+          }),
         ),
-        anyAdmin && state.company.some((c) => companyStatus(c).setup)
+        anyAdmin && (!compact || state.company.some((c) => companyStatus(c).setup))
           ? h(
               "p",
               { key: "hint", style: NOTE },
-              "Sign in there as the Microsoft 365 service account, in a private window so your own Microsoft session isn't reused.",
+              `Sign in as the Microsoft 365 service account (${SERVICE_ACCOUNT}). If Microsoft offers your own account, choose "Use another account", or use a private window so your own Microsoft session isn't reused.`,
             )
           : null,
       ]
@@ -344,7 +391,7 @@ function MicrosoftPanel({ context, compact }) {
     ),
     ...personBody,
     h("h4", { style: HEADING }, "Company account"),
-    h("p", { style: NOTE }, "One shared sign-in, the Microsoft 365 service account, for the agents that act for the company."),
+    h("p", { style: NOTE }, "One shared sign-in, the Microsoft 365 service account, for the agents that act for the company: they read as it and message staff in Teams as it."),
     ...companyBody,
     error ? h("p", { role: "alert", style: { margin: 0, color: "#b91c1c" } }, error) : null,
     compact ? h("a", { ...link(PAGE_PATH), style: { marginTop: 8 } }, "Open the Microsoft 365 page") : null,

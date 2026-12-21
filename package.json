@@ -1,6 +1,6 @@
 {
   "name": "@ellwoodevidence/paperclip-plugin-microsoft-365",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Ellwood's Microsoft 365 connectors for Paperclip, signed in through Ellwood's Entra app, and the Microsoft 365 page that shows where each one is set up.",
   "type": "module",
   "private": true,

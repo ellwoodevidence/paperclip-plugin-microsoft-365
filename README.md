@@ -9,10 +9,13 @@ that shows where each one is set up.
 ## Connectors
 
 - **Microsoft 365 – company account:** one shared sign-in, the Microsoft 365 service account. Every
-  agent the connection is installed on reads as that account.
+  agent the connection is installed on reads as that account and sends Teams chat and channel
+  messages as it. It asks Entra for the read scopes plus the Teams ones, which Entra grants only to
+  the service account (a per-user delegated permission grant).
 - **Microsoft 365 – per person:** each person signs in with their own account. An agent working
   for someone reads only what that person's account can read; for someone who hasn't signed in,
-  it gets nothing (the connection keeps no shared sign-in; see paperclip-org ADR-0024).
+  it gets nothing (the connection keeps no shared sign-in; see paperclip-org ADR-0024). Read
+  scopes only.
 
 A connector a plugin provides is a gallery method, so Paperclip sends Entra neither its forced
 `prompt=consent` nor an RFC 8707 `resource`, and non-admin accounts sign in under the tenant's admin
@@ -27,7 +30,11 @@ consent. The connections themselves are created by the paperclip-org reconciler
   `start-authorization` for yourself; never the connection page's "Sign in", which is an
   organization sign-in).
 - **Company account:** its sign-in state, and for administrators a link to the connection's page,
-  where they sign in as the service account.
+  where they make the first sign-in as the service account. Once set up, administrators get "Sign
+  in again as the service account" (Paperclip's organization sign-in, `POST
+  /tools/oauth/:id/start`), which the connection's page doesn't offer: Microsoft's account picker
+  opens with the service account filled in, and the shared grant's credentials change only when that
+  sign-in completes.
 - What each connection is, where it is managed (the paperclip-org spec, from the connection's
   `config.managedBy`, or by hand), the agents it is installed on, its tools and its server.
 
