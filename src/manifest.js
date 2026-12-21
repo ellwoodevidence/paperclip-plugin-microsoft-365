@@ -80,7 +80,7 @@ function connector({ slug, name, description, grantKind, label, whenToUse, guida
 export default {
   id: "ellwood.microsoft-365",
   apiVersion: 1,
-  version: "0.7.0",
+  version: "0.8.0",
   displayName: "Microsoft 365 (Ellwood)",
   description:
     "Connectors for Ellwood's internal Microsoft 365 MCP server, signed in through Ellwood's Entra app registration.",
